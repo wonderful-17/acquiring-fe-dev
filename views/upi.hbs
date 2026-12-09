@@ -1,0 +1,559 @@
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UPI Payment</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family:
+        -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue',
+        Arial, sans-serif;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1rem;
+    }
+
+    .container {
+      background: white;
+      border-radius: 16px;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+      padding:
+        3rem 2rem;
+      max-width: 500px;
+      width: 100%;
+      text-align: center;
+    }
+
+    .spinner {
+      width: 60px;
+      height: 60px;
+      margin: 0 auto 2rem;
+      position: relative;
+    }
+
+    .spinner::before {
+      content: '';
+      display: block;
+      width: 60px;
+      height: 60px;
+      border: 4px solid #f3f4f6;
+      border-radius: 50%;
+    }
+
+    .spinner::after {
+      content: '';
+      display: block;
+      width: 60px;
+      height: 60px;
+      border: 4px solid #667eea;
+      border-top-color: transparent;
+      border-radius: 50%;
+      position:
+        absolute;
+      top: 0;
+      left: 0;
+      animation: spin 0.8s linear infinite;
+    }
+
+    @keyframes spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    h1 {
+      color: #1f2937;
+      font-size: 24px;
+      font-weight: 600;
+      margin-bottom: 0.5rem;
+    }
+
+    p {
+      color:
+        #6b7280;
+      font-size: 16px;
+      line-height: 1.5;
+      margin-bottom: 2rem;
+    }
+
+    .hint {
+      font-size: 14px;
+      color: #9ca3af;
+      margin-bottom: 0;
+    }
+
+    .qrcode {
+      width: 240px;
+      height: 240px;
+      margin: 0 auto 1.5rem;
+      display: block;
+    }
+
+    input[type="text"],
+    .select {
+      width: 100%;
+      padding: 0.75rem 1rem;
+      border: 1px solid #d1d5db;
+      border-radius: 8px;
+      font-size: 16px;
+      margin-bottom: 1rem;
+    }
+
+    .button {
+      display: inline-block;
+      width: 100%;
+      padding: 0.75rem 1rem;
+      border: none;
+      border-radius: 8px;
+      background: #667eea;
+      color: white;
+      font-size: 16px;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      margin-bottom: 1rem;
+    }
+
+    .button:disabled {
+      opacity: 0.6;
+      cursor: default;
+    }
+
+    .field-error {
+      color: #dc2626;
+      font-size: 14px;
+      margin-bottom: 1rem;
+    }
+
+    .status-message {
+      background: #f0fdf4;
+      border: 1px solid #86efac;
+      border-radius: 8px;
+      padding: 1rem;
+      margin-top: 2rem;
+    }
+
+    .status-message.error {
+      background: #fef2f2;
+      border-color: #fca5a5;
+    }
+
+    .status-text {
+      color: #16a34a;
+      font-weight: 500;
+    }
+
+    .status-text.error {
+      color: #dc2626;
+    }
+
+    .icon {
+      font-size: 48px;
+      margin-bottom: 1rem;
+    }
+
+    .success-icon {
+      color: #16a34a;
+    }
+
+    .error-icon {
+      color: #dc2626;
+    }
+
+    .redirect-message {
+      color: #6b7280;
+      font-size: 14px;
+      margin-top: 1rem;
+    }
+  </style>
+</head>
+
+<body>
+  <div class="container">
+    <div id="content">
+      <div class="spinner"></div>
+      <h1>Preparing Your UPI Payment</h1>
+      <p class="hint">Do not close this window or press the back button.</p>
+    </div>
+  </div>
+
+  <!-- values go through data attributes: the browser decodes them, unlike escaped text in a script -->
+  <div id="upiData" hidden data-api-base="{{apiBaseURL}}" data-payment-ref="{{paymentRef}}"
+    data-current-step="{{currentStep}}" data-status="{{status}}" data-failure-reason="{{failureReason}}"
+    data-redirect-url="{{redirectURL}}" data-form-method="{{formMethod}}" data-app-link="{{formAction}}"
+    data-qrcode="{{qrcode}}"></div>
+
+  <script>
+    const upiData = document.getElementById('upiData').dataset
+
+    const API_BASE = upiData.apiBase
+    const paymentRef = upiData.paymentRef
+    const paymentStatus = upiData.status
+    const failureReason = upiData.failureReason
+    const merchantRedirectURL = upiData.redirectUrl
+    const formMethod = upiData.formMethod
+    const appLink = upiData.appLink
+    const qrcode = upiData.qrcode
+
+    // matches the payment's UPI expiry (60 minutes) with a small margin
+    const POLL_INTERVAL_MS = 5000
+    const POLL_TIMEOUT_MS = 65 * 60 * 1000
+    // before the customer says they've paid, a slower check catches the requery job moving the
+    // step to awaiting_notification, in case they never come back to the page
+    const AWAITING_CHECK_INTERVAL_MS = 60000
+
+    let awaitingCheckTimer
+
+    const content = document.getElementById('content')
+
+    // device_platform values accepted by the API: android|ios|linux|macos|windows
+    function getDevicePlatform() {
+      const ua = navigator.userAgent || ''
+
+      if (/android/i.test(ua)) return 'android'
+      // iPadOS reports a Mac user agent, so touch support tells them apart
+      if (/iphone|ipad|ipod/i.test(ua) || (/macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) {
+        return 'ios'
+      }
+      if (/windows/i.test(ua)) return 'windows'
+      if (/macintosh|mac os x/i.test(ua)) return 'macos'
+      return 'linux'
+    }
+
+    async function updateSession(reqData) {
+      const response = await fetch(`${API_BASE}/payments/${paymentRef}/sessions`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(reqData)
+      })
+
+      const data = await response.json()
+
+      if (data.status === 'error') {
+        throw new Error(data.message)
+      }
+
+      return data.data
+    }
+
+    // reload so the session page renders the next step (QR code, app link or VPA input)
+    function reloadSession() {
+      window.location.href = `/sessions/${paymentRef}`
+    }
+
+    function isFinal(paymentRecord) {
+      return paymentRecord.status === 'completed' || paymentRecord.status === 'failed'
+    }
+
+    function showFinal(paymentRecord) {
+      if (paymentRecord.status === 'completed') {
+        showSuccess(paymentRecord)
+      } else {
+        showError(paymentRecord.failure_reason || 'Payment could not be completed', paymentRecord)
+      }
+    }
+
+    // the session endpoint returns the payment's status and step, and no session data once it's final
+    async function fetchSession() {
+      const response = await fetch(`${API_BASE}/payments/${paymentRef}/sessions`)
+      const data = await response.json()
+
+      if (data.status === 'error') {
+        throw new Error(data.message)
+      }
+
+      return data.data
+    }
+
+    function pollForResult() {
+      const startedAt = Date.now()
+
+      const timer = setInterval(async () => {
+        if (Date.now() - startedAt > POLL_TIMEOUT_MS) {
+          clearInterval(timer)
+          showError('The payment request has expired')
+          return
+        }
+
+        try {
+          const paymentRecord = await fetchSession()
+
+          if (isFinal(paymentRecord)) {
+            clearInterval(timer)
+            showFinal(paymentRecord)
+          }
+        } catch (error) {
+          // keep polling through temporary errors
+          console.error('Error checking payment status:', error)
+        }
+      }, POLL_INTERVAL_MS)
+    }
+
+    // polling only starts once the step is awaiting_notification. Collect payers still have to
+    // approve the request; intent payers have already paid in their app, so they only wait.
+    // A page opened at that step (e.g. a reload) doesn't know the flow, so it gets neutral wording
+    function startPolling({ flow } = {}) {
+      clearInterval(awaitingCheckTimer)
+
+      if (flow === 'intent') {
+        showConfirmingPayment()
+      } else if (flow === 'collect') {
+        showAwaitingApproval()
+      } else {
+        showWaitingForConfirmation()
+      }
+
+      pollForResult()
+    }
+
+    function watchForAwaitingNotification() {
+      awaitingCheckTimer = setInterval(async () => {
+        try {
+          const paymentRecord = await fetchSession()
+
+          if (isFinal(paymentRecord)) {
+            clearInterval(awaitingCheckTimer)
+            showFinal(paymentRecord)
+          } else if (paymentRecord.current_step === 'awaiting_notification') {
+            startPolling({ flow: 'intent' })
+          }
+        } catch (error) {
+          console.error('Error checking payment step:', error)
+        }
+      }, AWAITING_CHECK_INTERVAL_MS)
+    }
+
+    // the customer says they've paid in their UPI app; the API only moves the step so we can poll
+    async function confirmPayment() {
+      clearInterval(awaitingCheckTimer)
+      document.getElementById('paidButton').disabled = true
+
+      try {
+        const paymentRecord = await updateSession({ payment_completed: true })
+
+        if (isFinal(paymentRecord)) {
+          showFinal(paymentRecord)
+        } else {
+          startPolling({ flow: 'intent' })
+        }
+      } catch (error) {
+        // an already-settled payment rejects the update, so check where it stands instead
+        console.error('Error confirming payment:', error)
+
+        try {
+          const paymentRecord = await fetchSession()
+
+          if (isFinal(paymentRecord)) {
+            showFinal(paymentRecord)
+          } else {
+            startPolling({ flow: 'intent' })
+          }
+        } catch (sessionError) {
+          showError(sessionError.message || 'Could not check the payment status')
+        }
+      }
+    }
+
+    // the detected platform is only preselected; whatever is chosen here is what gets sent
+    function showDevicePlatformForm() {
+      content.innerHTML = `
+        <h1>Pay with UPI</h1>
+        <p>Choose the device you're paying from.</p>
+        <form id="platformForm">
+          <select id="devicePlatform" class="select">
+            <option value="android">Android</option>
+            <option value="ios">iOS</option>
+            <option value="windows">Windows</option>
+            <option value="macos">macOS</option>
+            <option value="linux">Linux</option>
+          </select>
+          <button id="platformSubmit" class="button" type="submit">Continue</button>
+        </form>
+      `
+      document.getElementById('devicePlatform').value = getDevicePlatform()
+
+      document.getElementById('platformForm').addEventListener('submit', (event) => {
+        event.preventDefault()
+        document.getElementById('platformSubmit').disabled = true
+        submitDevicePlatform(document.getElementById('devicePlatform').value)
+      })
+    }
+
+    async function submitDevicePlatform(devicePlatform) {
+      try {
+        const paymentRecord = await updateSession({ device_platform: devicePlatform })
+
+        if (isFinal(paymentRecord)) {
+          showFinal(paymentRecord)
+        } else {
+          reloadSession()
+        }
+      } catch (error) {
+        console.error('Error starting UPI payment:', error)
+        showError(error.message || 'Payment could not be started')
+      }
+    }
+
+    function showVPAForm(errorMessage) {
+      content.innerHTML = `
+        <h1>Pay with UPI</h1>
+        <p>Enter your UPI ID. You'll get a payment request in your UPI app.</p>
+        <form id="vpaForm">
+          <input id="vpa" type="text" placeholder="yourname@bank" autocomplete="off" required />
+          <div id="vpaError" class="field-error"></div>
+          <button id="vpaSubmit" class="button" type="submit">Send payment request</button>
+        </form>
+      `
+
+      // set as text so a server message is never rendered as HTML
+      document.getElementById('vpaError').textContent = errorMessage || ''
+
+      document.getElementById('vpaForm').addEventListener('submit', async (event) => {
+        event.preventDefault()
+
+        const vpa = document.getElementById('vpa').value.trim()
+        const submitButton = document.getElementById('vpaSubmit')
+        submitButton.disabled = true
+
+        try {
+          const paymentRecord = await updateSession({ vpa })
+
+          if (isFinal(paymentRecord)) {
+            showFinal(paymentRecord)
+          } else {
+            startPolling({ flow: 'collect' })
+          }
+        } catch (error) {
+          console.error('Error submitting UPI ID:', error)
+          showVPAForm(error.message || 'Could not send the payment request')
+        }
+      })
+    }
+
+    function showQRCode() {
+      content.innerHTML = `
+        <h1>Scan to Pay</h1>
+        <p>Scan this QR code with any UPI app to complete your payment.</p>
+        <img class="qrcode" alt="UPI payment QR code" />
+        <button id="paidButton" class="button" type="button">I've paid</button>
+        <p class="hint">Press "I've paid" once you've approved the payment in your UPI app.</p>
+      `
+      content.querySelector('.qrcode').src = qrcode
+      document.getElementById('paidButton').addEventListener('click', confirmPayment)
+    }
+
+    function showAppLink() {
+      content.innerHTML = `
+        <h1>Pay with UPI</h1>
+        <p>Open your UPI app to complete the payment.</p>
+        <a id="appLinkButton" class="button">Open UPI app</a>
+        <button id="paidButton" class="button" type="button">I've paid</button>
+        <p class="hint">Press "I've paid" when you're back from your UPI app.</p>
+      `
+      document.getElementById('appLinkButton').href = appLink
+      document.getElementById('paidButton').addEventListener('click', confirmPayment)
+
+      // try opening the app straight away; the button stays as a fallback
+      window.location.href = appLink
+    }
+
+    function showAwaitingApproval() {
+      content.innerHTML = `
+        <div class="spinner"></div>
+        <h1>Approve the Payment</h1>
+        <p>Open your UPI app and approve the payment request.</p>
+        <p class="hint">This page updates automatically once you've paid.</p>
+      `
+    }
+
+    function showConfirmingPayment() {
+      content.innerHTML = `
+        <div class="spinner"></div>
+        <h1>Confirming Your Payment</h1>
+        <p>We're waiting for your bank to confirm the payment.</p>
+        <p class="hint">This page updates automatically. You don't need to do anything else.</p>
+      `
+    }
+
+    function showWaitingForConfirmation() {
+      content.innerHTML = `
+        <div class="spinner"></div>
+        <h1>Waiting for Confirmation</h1>
+        <p>We're waiting for your payment to be confirmed. If you haven't approved it in your UPI app yet, do that now.</p>
+        <p class="hint">This page updates automatically.</p>
+      `
+    }
+
+    function showSuccess(paymentData) {
+      content.innerHTML = `
+        <div class="icon success-icon">✓</div>
+        <h1>Payment Successful!</h1>
+        <p>Your payment has been processed successfully.</p>
+        <div class="status-message">
+          <div class="status-text">Payment completed</div>
+        </div>
+        <p class="redirect-message">Redirecting you back to the merchant...</p>
+      `
+
+      redirectToMerchant(paymentData)
+    }
+
+    function showError(message, paymentData) {
+      content.innerHTML = `
+        <div class="icon error-icon">✕</div>
+        <h1>Payment Failed</h1>
+        <p id="errorMessage"></p>
+        <div class="status-message error">
+          <div class="status-text error">Payment could not be completed</div>
+        </div>
+        <p class="redirect-message">Redirecting you back to the merchant...</p>
+      `
+      document.getElementById('errorMessage').textContent = message
+
+      redirectToMerchant(paymentData)
+    }
+
+    function redirectToMerchant(paymentData) {
+      const url = paymentData?.redirect_url || merchantRedirectURL
+
+      if (url) {
+        setTimeout(() => {
+          window.location.href = url
+        }, 3000)
+      }
+    }
+
+    if (paymentStatus === 'completed' || paymentStatus === 'failed') {
+      showFinal({ status: paymentStatus, failure_reason: failureReason })
+    } else if (formMethod === 'collect') {
+      // pending_ddc_authorisation: the API needs the device platform to pick the UPI flow
+      showDevicePlatformForm()
+    } else if (formMethod === 'input') {
+      // collect flow: the customer approves a request sent to their UPI ID
+      showVPAForm()
+    } else if (formMethod === 'qrcode') {
+      // intent flow on desktop: polling starts once the customer says they've paid
+      showQRCode()
+      watchForAwaitingNotification()
+    } else if (formMethod === 'redirect' && appLink) {
+      // intent flow on Android: the link opens the customer's UPI app
+      showAppLink()
+      watchForAwaitingNotification()
+    } else {
+      // awaiting_notification: the payment exists and we're waiting for the outcome
+      startPolling()
+    }
+  </script>
+</body>
+
+</html>
