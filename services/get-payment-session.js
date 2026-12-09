@@ -10,7 +10,24 @@ async function getPaymentSession(req, res) {
     );
     console.log('Payment session', response.data)
 
-    const { session_data, current_step, payment_method } = response.data.data;
+    const { session_data, current_step, payment_method, status, failure_reason, redirect_url } =
+      response.data.data;
+
+    if (payment_method === 'upi') {
+      // the UPI page drives every step itself: device detection, VPA input, QR code or app
+      // redirect, then polls the session until the payment is final
+      return res.render('upi', {
+        paymentRef: ref,
+        apiBaseURL: API_BASE_URL,
+        currentStep: current_step,
+        status,
+        failureReason: failure_reason,
+        redirectURL: redirect_url,
+        formMethod: session_data?.form_method,
+        formAction: session_data?.form_action,
+        qrcode: session_data?.form_fields?.find((el) => el.name === 'qrcode')?.value,
+      });
+    }
 
     if (payment_method === "googlepay" && current_step === "pending_ddc_authorisation") {
       return res.render('google-pay', {

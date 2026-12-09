@@ -7,7 +7,7 @@ async function postPaymentSession(req, res) {
   try {
     const response = await axios.patch(
       `${API_BASE_URL}/payments/${ref}/sessions`,
-      { threeds_result: req.body.cres }
+      { threeds_result: req.body }
     );
     console.log('Post payment session', response.data)
 

@@ -160,6 +160,7 @@
     const API_BASE = "{{apiBaseURL}}"
     const paymentRef = "{{paymentRef}}"
 
+    console.log("formFieldURL", formFieldURL)
 
     async function completePayment(reqData) {
       console.log('Completing payment...');
@@ -184,7 +185,7 @@
 
 
         if (paymentRecord.current_step === "pending_3ds_authorisation") {
-          window.location.href = `/payment-sessions/${paymentRef}`
+          window.location.href = `/sessions/${paymentRef}`
         } else if (paymentRecord.current_step === 'payment_approved') {
           showSuccess(paymentRecord);
         } else {
@@ -202,6 +203,7 @@
       window.addEventListener('message', async (event) => {
         console.log("Post message received")
         console.log(event.origin)
+        console.log("providerOrigin", '{{providerOrigin}}')
         if (event.origin === '{{providerOrigin}}') {
 
           try {
@@ -212,7 +214,7 @@
             console.log("Event Data Status ", eventData.Status)
             console.log("Event Data SessionId ", eventData.SessionId)
 
-            if (eventData.Status && eventData.SessionId) {
+            if (eventData.Status && eventData.SessionId && currentStep !== "pending_ddc_authorisation") {
               completeReqData.threeds_result = eventData.SessionId;
             }
 
@@ -231,7 +233,7 @@
       iframe.width = 1;
       iframe.height = 1;
       iframe.style.display = "none";
-      iframe.src = `/payment-sessions/${paymentRef}?${formFieldURL}`;
+      iframe.src = `/sessions/${paymentRef}?${formFieldURL}`;
 
       document.body.appendChild(iframe);
     }

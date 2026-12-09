@@ -36,8 +36,8 @@ app.set('views', path.join(__dirname, 'views'));
 app.use(express.static(path.join(__dirname, 'public')));
 
 // Routes
-app.get('/payment-sessions/:ref', getPaymentSession);
-app.post('/payment-sessions/:ref', postPaymentSession);
+app.get('/sessions/:ref', getPaymentSession);
+app.post('/sessions-query/:ref', postPaymentSession);
 app.get('/payment-actions/:intentActionId', handleRedirectToCore);
 
 // Start server
